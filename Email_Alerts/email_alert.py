@@ -9,7 +9,7 @@ Responsibilities
 2. Send registration authorization OTP emails.
 3. Resolve the correct recipient.
 4. Apply severity-based alert filtering.
-5. Support Gmail SMTP using SSL or STARTTLS.
+5. Send email through the Resend HTTPS API.
 6. Return clear alert states:
        SENT
        FAILED
@@ -636,351 +636,79 @@ def send_email(
     to_email: Optional[str] = None,
     attachment_path: Optional[str] = None,
 ) -> bool:
-    """
-    Generic email sender.
+    """Send a generic email through the Resend HTTPS API."""
+    import base64
+    import json
+    import os
+    import urllib.error
+    import urllib.request
 
-    Used by registration OTP and other normal emails.
-
-    Returns:
-        True  = sent
-        False = failed
-    """
-
-    enabled = _as_bool(
-        _get_config(
-            "EMAIL_ALERTS_ENABLED",
-            True,
-        ),
-        True,
-    )
-
+    enabled = _as_bool(_get_config("EMAIL_ALERTS_ENABLED", True), True)
     if not enabled:
-        print(
-            "Email alerts are disabled."
-        )
+        print("Email alerts are disabled.")
         return False
 
-    smtp_host = str(
-        _get_config(
-            "SMTP_HOST",
-            "smtp.gmail.com",
-        )
-        or ""
-    ).strip()
-
-    smtp_port = _as_int(
-        _get_config(
-            "SMTP_PORT",
-            587,
-        ),
-        587,
-    )
-
-    smtp_username = str(
-        _get_config(
-            "SMTP_USERNAME",
-            "",
-        )
-        or ""
-    ).strip()
-
-    smtp_password = str(
-        _get_config(
-            "SMTP_PASSWORD",
-            "",
-        )
-        or ""
-    ).strip()
-
-    sender_email = str(
-        _get_config(
-            "ALERT_EMAIL_FROM",
-            "",
-        )
-        or ""
-    ).strip()
-
-    if not sender_email:
-        sender_email = smtp_username
-
-    receiver = _resolve_recipient_email(
-        to_email
-    )
-
-    use_tls = _as_bool(
-        _get_config(
-            "SMTP_USE_TLS",
-            True,
-        ),
-        True,
-    )
-
-    use_ssl = _as_bool(
-        _get_config(
-            "SMTP_USE_SSL",
-            False,
-        ),
-        False,
-    )
-
-    timeout = _as_int(
-        _get_config(
-            "SMTP_TIMEOUT",
-            30,
-        ),
-        30,
-    )
-
-    timeout = max(
-        5,
-        min(
-            timeout,
-            120,
-        ),
-    )
-
-    # ------------------------------------------------------------
-    # Validation
-    # ------------------------------------------------------------
-
-    if not smtp_host:
-        print(
-            "SMTP_HOST is missing."
-        )
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    if not api_key:
+        print("RESEND_API_KEY is missing; email was not sent.")
         return False
 
-    if not smtp_username:
-        print(
-            "SMTP_USERNAME is missing."
-        )
-        return False
-
-    if not smtp_password:
-        print(
-            "SMTP_PASSWORD is missing."
-        )
-        return False
-
-    if not sender_email:
-        print(
-            "ALERT_EMAIL_FROM is missing."
-        )
-        return False
-
+    receiver = _resolve_recipient_email(to_email)
     if not receiver:
-        print(
-            "Receiver email is missing."
-        )
+        print("Receiver email is missing.")
         return False
 
-    if use_tls and use_ssl:
-        print(
-            "Invalid SMTP configuration: "
-            "SMTP_USE_TLS and SMTP_USE_SSL "
-            "cannot both be enabled."
-        )
-        return False
-
-    # ------------------------------------------------------------
-    # Create message
-    # ------------------------------------------------------------
-
-    message = EmailMessage()
-
-    message["From"] = sender_email
-    message["To"] = receiver
-    message["Subject"] = subject
-
-    message.set_content(
-        str(body)
+    sender = (
+        os.getenv("RESEND_FROM_EMAIL", "").strip()
+        or str(_get_config("RESEND_FROM_EMAIL", "") or "").strip()
+        or "onboarding@resend.dev"
     )
 
-    # ------------------------------------------------------------
-    # Optional attachment
-    # ------------------------------------------------------------
+    payload = {
+        "from": sender,
+        "to": [receiver],
+        "subject": str(subject),
+        "text": str(body),
+    }
 
     if attachment_path:
-
-        import os
-
-        if os.path.exists(
-            attachment_path
-        ):
-
+        import os.path
+        if os.path.exists(attachment_path):
             try:
-
-                with open(
-                    attachment_path,
-                    "rb",
-                ) as file:
-
-                    file_data = file.read()
-
-                file_name = os.path.basename(
-                    attachment_path
-                )
-
-                message.add_attachment(
-                    file_data,
-                    maintype="application",
-                    subtype="pdf",
-                    filename=file_name,
-                )
-
+                with open(attachment_path, "rb") as file:
+                    file_data = base64.b64encode(file.read()).decode("ascii")
+                payload["attachments"] = [{
+                    "filename": os.path.basename(attachment_path),
+                    "content": file_data,
+                }]
             except Exception as exc:
-
-                print(
-                    f"Attachment error: {exc}"
-                )
-
+                print(f"Attachment error: {exc}")
                 return False
 
-    # ------------------------------------------------------------
-    # SMTP
-    # ------------------------------------------------------------
+    request = urllib.request.Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
 
     try:
-
-        print(
-            f"Connecting to "
-            f"{smtp_host}:{smtp_port}..."
-        )
-
-        # ========================================================
-        # SSL
-        # ========================================================
-
-        if use_ssl:
-
-            with smtplib.SMTP_SSL(
-                smtp_host,
-                smtp_port,
-                timeout=timeout,
-            ) as server:
-
-                server.ehlo()
-
-                server.login(
-                    smtp_username,
-                    smtp_password,
-                )
-
-                server.send_message(
-                    message
-                )
-
-        # ========================================================
-        # Normal SMTP
-        # ========================================================
-
-        else:
-
-            with smtplib.SMTP(
-                smtp_host,
-                smtp_port,
-                timeout=timeout,
-            ) as server:
-
-                server.ehlo()
-
-                if use_tls:
-
-                    server.starttls()
-
-                    server.ehlo()
-
-                server.login(
-                    smtp_username,
-                    smtp_password,
-                )
-
-                server.send_message(
-                    message
-                )
-
-        print(
-            f"Email successfully sent to "
-            f"{receiver}"
-        )
-
-        return True
-
-    except smtplib.SMTPAuthenticationError as exc:
-
-        print(
-            "SMTP authentication failed. "
-            "Check SMTP_USERNAME and Gmail "
-            "App Password."
-        )
-
-        print(
-            f"SMTP details: {exc}"
-        )
-
+        with urllib.request.urlopen(request, timeout=30) as response:
+            response_body = response.read().decode("utf-8", errors="replace")
+            if 200 <= response.status < 300:
+                print(f"Email successfully accepted by Resend for {receiver}.")
+                return True
+            print(f"Resend email request failed ({response.status}): {response_body}")
+            return False
+    except urllib.error.HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")
+        print(f"Resend API rejected the email ({exc.code}): {details}")
         return False
-
-    except smtplib.SMTPRecipientsRefused as exc:
-
-        print(
-            f"SMTP rejected recipient: {exc}"
-        )
-
-        return False
-
-    except smtplib.SMTPSenderRefused as exc:
-
-        print(
-            f"SMTP rejected sender: {exc}"
-        )
-
-        return False
-
-    except smtplib.SMTPDataError as exc:
-
-        print(
-            f"SMTP data error: {exc}"
-        )
-
-        return False
-
-    except smtplib.SMTPServerDisconnected as exc:
-
-        print(
-            f"SMTP server disconnected: {exc}"
-        )
-
-        return False
-
-    except smtplib.SMTPConnectError as exc:
-
-        print(
-            f"Unable to connect to SMTP server: {exc}"
-        )
-
-        return False
-
-    except TimeoutError as exc:
-
-        print(
-            f"SMTP connection timed out: {exc}"
-        )
-
-        return False
-
-    except smtplib.SMTPException as exc:
-
-        print(
-            f"SMTP error: {exc}"
-        )
-
-        return False
-
     except Exception as exc:
-
-        print(
-            f"Email sending failed: {exc}"
-        )
-
+        print(f"Resend email request failed: {exc}")
         return False
 
 
@@ -1045,484 +773,79 @@ def send_threat_alert_email(
     finding: dict,
     recipient_email: Optional[str] = None,
 ) -> Tuple[str, Optional[str]]:
-    """
-    Send an autonomous threat alert.
+    """Send a severity-filtered threat alert through the Resend HTTPS API."""
+    import json
+    import os
+    import urllib.error
+    import urllib.request
 
-    Returns:
+    if not isinstance(finding, dict):
+        return ("FAILED", "Invalid threat finding supplied to email alert system.")
 
-        ("SENT", None)
-
-        ("SUPPRESSED", reason)
-
-        ("FAILED", reason)
-    """
-
-    # ------------------------------------------------------------
-    # 1. Validate finding
-    # ------------------------------------------------------------
-
-    if not isinstance(
-        finding,
-        dict,
-    ):
-
-        return (
-            "FAILED",
-            "Invalid threat finding supplied "
-            "to email alert system.",
-        )
-
-    # ------------------------------------------------------------
-    # 2. Severity
-    # ------------------------------------------------------------
-
-    severity = str(
-        finding.get(
-            "severity",
-            "LOW",
-        )
-        or "LOW"
-    ).strip().upper()
-
-    # ------------------------------------------------------------
-    # 3. Alert policy
-    # ------------------------------------------------------------
-
-    if not should_alert(
-        severity
-    ):
-
-        if not _as_bool(
-            _get_config(
-                "EMAIL_ALERTS_ENABLED",
-                False,
-            ),
-            False,
-        ):
-
-            return (
-                "SUPPRESSED",
-                "Email alerts are disabled "
-                "in configuration.",
-            )
-
-        minimum = str(
-            _get_config(
-                "EMAIL_ALERT_MIN_SEVERITY",
-                "MEDIUM",
-            )
-            or "MEDIUM"
-        ).strip().upper()
-
+    severity = str(finding.get("severity", "LOW") or "LOW").strip().upper()
+    if not should_alert(severity):
+        if not _as_bool(_get_config("EMAIL_ALERTS_ENABLED", False), False):
+            return ("SUPPRESSED", "Email alerts are disabled in configuration.")
+        minimum = str(_get_config("EMAIL_ALERT_MIN_SEVERITY", "MEDIUM") or "MEDIUM").strip().upper()
         return (
             "SUPPRESSED",
-            (
-                f"Threat severity '{severity}' "
-                f"is below the configured email "
-                f"threshold '{minimum}'."
-            ),
+            f"Threat severity '{severity}' is below the configured email threshold '{minimum}'.",
         )
 
-    # ------------------------------------------------------------
-    # 4. Resolve recipient
-    # ------------------------------------------------------------
+    receiver = _resolve_recipient_email(recipient_email)
+    if not receiver:
+        return ("FAILED", "No recipient email is configured.")
 
-    resolved_recipient = (
-        _resolve_recipient_email(
-            recipient_email
-        )
+    api_key = os.getenv("RESEND_API_KEY", "").strip()
+    if not api_key:
+        return ("FAILED", "RESEND_API_KEY is missing; configure it in the hosting environment.")
+
+    sender = (
+        os.getenv("RESEND_FROM_EMAIL", "").strip()
+        or str(_get_config("RESEND_FROM_EMAIL", "") or "").strip()
+        or "onboarding@resend.dev"
     )
-
-    if not resolved_recipient:
-
-        return (
-            "FAILED",
-            (
-                "No recipient email is configured. "
-                "Set ALERT_EMAIL_TO or "
-                "LIVE_ALERT_RECIPIENT_EMAIL."
-            ),
-        )
-
-    # ------------------------------------------------------------
-    # 5. SMTP configuration
-    # ------------------------------------------------------------
-
-    smtp_host = str(
-        _get_config(
-            "SMTP_HOST",
-            "",
-        )
-        or ""
-    ).strip()
-
-    if not smtp_host:
-
-        return (
-            "FAILED",
-            "SMTP host is not configured.",
-        )
-
-    smtp_port = _as_int(
-        _get_config(
-            "SMTP_PORT",
-            587,
-        ),
-        587,
-    )
-
-    if smtp_port <= 0:
-
-        return (
-            "FAILED",
-            "SMTP port is invalid.",
-        )
-
-    smtp_username = str(
-        _get_config(
-            "SMTP_USERNAME",
-            "",
-        )
-        or ""
-    ).strip()
-
-    if not smtp_username:
-
-        return (
-            "FAILED",
-            "SMTP username is not configured.",
-        )
-
-    smtp_password = str(
-        _get_config(
-            "SMTP_PASSWORD",
-            "",
-        )
-        or ""
-    ).strip()
-
-    if not smtp_password:
-
-        return (
-            "FAILED",
-            "SMTP password/App Password is not configured.",
-        )
-
-    sender_email = str(
-        _get_config(
-            "ALERT_EMAIL_FROM",
-            "",
-        )
-        or ""
-    ).strip()
-
-    if not sender_email:
-        sender_email = smtp_username
-
-    if not sender_email:
-
-        return (
-            "FAILED",
-            "Alert sender email is not configured.",
-        )
-
-    # ------------------------------------------------------------
-    # 6. SSL / TLS
-    # ------------------------------------------------------------
-
-    use_tls = _as_bool(
-        _get_config(
-            "SMTP_USE_TLS",
-            True,
-        ),
-        True,
-    )
-
-    use_ssl = _as_bool(
-        _get_config(
-            "SMTP_USE_SSL",
-            False,
-        ),
-        False,
-    )
-
-    if use_tls and use_ssl:
-
-        return (
-            "FAILED",
-            (
-                "Invalid SMTP configuration: "
-                "SMTP_USE_TLS and SMTP_USE_SSL "
-                "cannot both be enabled."
-            ),
-        )
-
-    timeout = _as_int(
-        _get_config(
-            "SMTP_TIMEOUT",
-            30,
-        ),
-        30,
-    )
-
-    timeout = max(
-        5,
-        min(
-            timeout,
-            120,
-        ),
-    )
-
-    # ------------------------------------------------------------
-    # 7. Build message
-    # ------------------------------------------------------------
 
     try:
-
-        message = _create_message(
-            finding=finding,
-            sender_email=sender_email,
-            recipient_email=resolved_recipient,
+        title = str(finding.get("title") or "Threat Detected").strip()
+        message = {
+            "from": sender,
+            "to": [receiver],
+            "subject": f"[{severity}] {title}",
+            "text": (
+                "Autonomous Threat Alert\\n"
+                f"Severity: {severity}\\n"
+                f"Threat Type: {finding.get('threat_type', 'Unknown')}\\n"
+                f"Description: {finding.get('description', 'No description available.')}"
+            ),
+            "html": _build_html_body(finding),
+        }
+        request = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(message).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
         )
-
+        print("================================================")
+        print("AUTONOMOUS THREAT EMAIL")
+        print(f"Severity   : {severity}")
+        print(f"Recipient  : {receiver}")
+        print("Provider   : Resend HTTPS API")
+        print("================================================")
+        with urllib.request.urlopen(request, timeout=30) as response:
+            response_body = response.read().decode("utf-8", errors="replace")
+            if 200 <= response.status < 300:
+                print(f"Threat alert successfully accepted by Resend for {receiver}.")
+                return ("SENT", None)
+            return ("FAILED", f"Resend API returned HTTP {response.status}: {response_body}")
+    except urllib.error.HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")
+        return ("FAILED", f"Resend API rejected the email ({exc.code}): {details}")
     except Exception as exc:
-
-        return (
-            "FAILED",
-            f"Failed to build alert email: {exc}",
-        )
-
-    # ------------------------------------------------------------
-    # 8. Send
-    # ------------------------------------------------------------
-
-    try:
-
-        print(
-            "================================================"
-        )
-
-        print(
-            "AUTONOMOUS THREAT EMAIL"
-        )
-
-        print(
-            f"Severity   : {severity}"
-        )
-
-        print(
-            f"Recipient  : {resolved_recipient}"
-        )
-
-        print(
-            f"SMTP       : {smtp_host}:{smtp_port}"
-        )
-
-        print(
-            "================================================"
-        )
-
-        # ========================================================
-        # SSL MODE
-        # ========================================================
-
-        if use_ssl:
-
-            with smtplib.SMTP_SSL(
-                smtp_host,
-                smtp_port,
-                timeout=timeout,
-            ) as server:
-
-                server.ehlo()
-
-                server.login(
-                    smtp_username,
-                    smtp_password,
-                )
-
-                refused = server.sendmail(
-                    sender_email,
-                    [resolved_recipient],
-                    message.as_string(),
-                )
-
-        # ========================================================
-        # SMTP + STARTTLS
-        # ========================================================
-
-        else:
-
-            with smtplib.SMTP(
-                smtp_host,
-                smtp_port,
-                timeout=timeout,
-            ) as server:
-
-                server.ehlo()
-
-                if use_tls:
-
-                    server.starttls()
-
-                    server.ehlo()
-
-                server.login(
-                    smtp_username,
-                    smtp_password,
-                )
-
-                refused = server.sendmail(
-                    sender_email,
-                    [resolved_recipient],
-                    message.as_string(),
-                )
-
-        # --------------------------------------------------------
-        # Recipient refused
-        # --------------------------------------------------------
-
-        if refused:
-
-            rejected = ", ".join(
-                str(address)
-                for address in refused.keys()
-            )
-
-            return (
-                "FAILED",
-                f"SMTP rejected recipient(s): {rejected}",
-            )
-
-        print(
-            f"Threat alert successfully sent to "
-            f"{resolved_recipient}"
-        )
-
-        return (
-            "SENT",
-            None,
-        )
-
-    # ------------------------------------------------------------
-    # Authentication
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPAuthenticationError:
-
-        return (
-            "FAILED",
-            (
-                "SMTP authentication failed. "
-                "Check SMTP_USERNAME and Gmail "
-                "App Password."
-            ),
-        )
-
-    # ------------------------------------------------------------
-    # Connection
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPConnectError as exc:
-
-        return (
-            "FAILED",
-            (
-                "Unable to connect to SMTP server "
-                f"{smtp_host}:{smtp_port}: {exc}"
-            ),
-        )
-
-    # ------------------------------------------------------------
-    # Timeout
-    # ------------------------------------------------------------
-
-    except TimeoutError:
-
-        return (
-            "FAILED",
-            (
-                "SMTP connection timed out while "
-                f"connecting to {smtp_host}:{smtp_port}. "
-                "Check Internet access, firewall, "
-                "VPN, proxy, antivirus, and SMTP port."
-            ),
-        )
-
-    # ------------------------------------------------------------
-    # Recipient refused
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPRecipientsRefused as exc:
-
-        return (
-            "FAILED",
-            f"SMTP rejected recipient(s): {exc}",
-        )
-
-    # ------------------------------------------------------------
-    # Sender refused
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPSenderRefused as exc:
-
-        return (
-            "FAILED",
-            f"SMTP rejected sender: {exc}",
-        )
-
-    # ------------------------------------------------------------
-    # DATA error
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPDataError as exc:
-
-        return (
-            "FAILED",
-            f"SMTP data error: {exc}",
-        )
-
-    # ------------------------------------------------------------
-    # Disconnected
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPServerDisconnected as exc:
-
-        return (
-            "FAILED",
-            f"SMTP server disconnected: {exc}",
-        )
-
-    # ------------------------------------------------------------
-    # Other SMTP errors
-    # ------------------------------------------------------------
-
-    except smtplib.SMTPException as exc:
-
-        return (
-            "FAILED",
-            f"SMTP error: {exc}",
-        )
-
-    # ------------------------------------------------------------
-    # Unexpected error
-    # ------------------------------------------------------------
-
-    except Exception as exc:
-
-        error_text = str(
-            exc
-        ).strip()
-
-        if not error_text:
-            error_text = (
-                "Unknown SMTP error."
-            )
-
-        return (
-            "FAILED",
-            error_text,
-        )
+        return ("FAILED", f"Resend email request failed: {exc}")
 
 
 # ================================================================

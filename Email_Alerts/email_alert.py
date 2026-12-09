@@ -691,6 +691,8 @@ def send_email(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Autonomous-Threat-Hunting-System/1.0",
         },
         method="POST",
     )
@@ -826,6 +828,8 @@ def send_threat_alert_email(
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Autonomous-Threat-Hunting-System/1.0",
             },
             method="POST",
         )

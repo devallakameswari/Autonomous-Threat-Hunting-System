@@ -723,23 +723,66 @@ def send_registration_otp(
     otp: str,
 ) -> bool:
     """
-    Send registration authorization OTP.
+    Send registration authorization OTP through Gmail SMTP.
+
+    Required environment variables:
+        MAIL_USERNAME
+        MAIL_PASSWORD
+
+    Optional environment variables:
+        MAIL_SERVER (default: smtp.gmail.com)
+        MAIL_PORT (default: 587)
+        MAIL_USE_TLS (default: True)
+        MAIL_DEFAULT_SENDER (default: MAIL_USERNAME)
     """
+    import os
 
-    smtp_username = str(
-        _get_config(
-            "SMTP_USERNAME",
-            "",
-        )
-        or ""
-    ).strip()
+    enabled = _as_bool(_get_config("EMAIL_ALERTS_ENABLED", True), True)
+    if not enabled:
+        print("Registration OTP email sending is disabled.")
+        return False
 
-    subject = (
-        "Registration Authorization OTP"
+    smtp_username = (
+        os.getenv("MAIL_USERNAME", "").strip()
+        or str(_get_config("MAIL_USERNAME", "") or "").strip()
+        or str(_get_config("SMTP_USERNAME", "") or "").strip()
+    )
+    smtp_password = (
+        os.getenv("MAIL_PASSWORD", "").strip()
+        or str(_get_config("MAIL_PASSWORD", "") or "").strip()
+        or str(_get_config("SMTP_PASSWORD", "") or "").strip()
+    )
+    smtp_server = (
+        os.getenv("MAIL_SERVER", "").strip()
+        or str(_get_config("MAIL_SERVER", "smtp.gmail.com") or "smtp.gmail.com").strip()
+    )
+    smtp_port = _as_int(
+        os.getenv("MAIL_PORT") or _get_config("MAIL_PORT", 587),
+        587,
+    )
+    use_tls = _as_bool(
+        os.getenv("MAIL_USE_TLS")
+        if os.getenv("MAIL_USE_TLS") is not None
+        else _get_config("MAIL_USE_TLS", True),
+        True,
+    )
+    sender_email = (
+        os.getenv("MAIL_DEFAULT_SENDER", "").strip()
+        or str(_get_config("MAIL_DEFAULT_SENDER", "") or "").strip()
+        or smtp_username
     )
 
-    body = f"""
-Hello,
+    receiver = str(user_email or "").strip()
+    if not receiver:
+        print("Registration OTP email failed: recipient email is missing.")
+        return False
+
+    if not smtp_username or not smtp_password:
+        print("Registration OTP email failed: MAIL_USERNAME or MAIL_PASSWORD is missing.")
+        return False
+
+    subject = "Registration Authorization OTP"
+    body = f"""Hello,
 
 Your registration request has been authorized
 by the administrator.
@@ -760,11 +803,24 @@ Regards,
 Autonomous Threat Hunting System
 """
 
-    return send_email(
-        subject=subject,
-        body=body,
-        to_email=user_email,
-    )
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = sender_email
+    message["To"] = receiver
+    message.set_content(body)
+
+    try:
+        with smtplib.SMTP(smtp_server, smtp_port, timeout=30) as server:
+            if use_tls:
+                server.starttls()
+            server.login(smtp_username, smtp_password)
+            server.send_message(message)
+
+        print(f"Registration OTP email successfully sent to {receiver} using Gmail SMTP.")
+        return True
+    except Exception as exc:
+        print(f"Registration OTP Gmail SMTP error: {type(exc).__name__}: {exc}")
+        return False
 
 
 # ================================================================

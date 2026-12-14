@@ -16,7 +16,6 @@ Responsibilities
        SUPPRESSED
 """
 
-import smtplib
 from email.message import EmailMessage
 from html import escape
 from typing import Optional, Tuple
@@ -723,53 +722,34 @@ def send_registration_otp(
     otp: str,
 ) -> bool:
     """
-    Send registration authorization OTP through Gmail SMTP.
+    Send registration authorization OTP through the Brevo HTTPS API.
 
     Required environment variables:
-        MAIL_USERNAME
-        MAIL_PASSWORD
+        BREVO_API_KEY
+        BREVO_FROM_EMAIL
 
-    Optional environment variables:
-        MAIL_SERVER (default: smtp.gmail.com)
-        MAIL_PORT (default: 587)
-        MAIL_USE_TLS (default: True)
-        MAIL_DEFAULT_SENDER (default: MAIL_USERNAME)
+    Optional environment variable:
+        BREVO_FROM_NAME
     """
+    import json
     import os
+    import urllib.error
+    import urllib.request
 
     enabled = _as_bool(_get_config("EMAIL_ALERTS_ENABLED", True), True)
     if not enabled:
         print("Registration OTP email sending is disabled.")
         return False
 
-    smtp_username = (
-        os.getenv("MAIL_USERNAME", "").strip()
-        or str(_get_config("MAIL_USERNAME", "") or "").strip()
-        or str(_get_config("SMTP_USERNAME", "") or "").strip()
-    )
-    smtp_password = (
-        os.getenv("MAIL_PASSWORD", "").strip()
-        or str(_get_config("MAIL_PASSWORD", "") or "").strip()
-        or str(_get_config("SMTP_PASSWORD", "") or "").strip()
-    )
-    smtp_server = (
-        os.getenv("MAIL_SERVER", "").strip()
-        or str(_get_config("MAIL_SERVER", "smtp.gmail.com") or "smtp.gmail.com").strip()
-    )
-    smtp_port = _as_int(
-        os.getenv("MAIL_PORT") or _get_config("MAIL_PORT", 587),
-        587,
-    )
-    use_tls = _as_bool(
-        os.getenv("MAIL_USE_TLS")
-        if os.getenv("MAIL_USE_TLS") is not None
-        else _get_config("MAIL_USE_TLS", True),
-        True,
-    )
+    api_key = os.getenv("BREVO_API_KEY", "").strip()
     sender_email = (
-        os.getenv("MAIL_DEFAULT_SENDER", "").strip()
-        or str(_get_config("MAIL_DEFAULT_SENDER", "") or "").strip()
-        or smtp_username
+        os.getenv("BREVO_FROM_EMAIL", "").strip()
+        or str(_get_config("BREVO_FROM_EMAIL", "") or "").strip()
+    )
+    sender_name = (
+        os.getenv("BREVO_FROM_NAME", "").strip()
+        or str(_get_config("BREVO_FROM_NAME", "") or "").strip()
+        or "Autonomous Threat Hunting System"
     )
 
     receiver = str(user_email or "").strip()
@@ -777,8 +757,12 @@ def send_registration_otp(
         print("Registration OTP email failed: recipient email is missing.")
         return False
 
-    if not smtp_username or not smtp_password:
-        print("Registration OTP email failed: MAIL_USERNAME or MAIL_PASSWORD is missing.")
+    if not api_key:
+        print("Registration OTP email failed: BREVO_API_KEY is missing.")
+        return False
+
+    if not sender_email:
+        print("Registration OTP email failed: BREVO_FROM_EMAIL is missing.")
         return False
 
     subject = "Registration Authorization OTP"
@@ -789,7 +773,6 @@ by the administrator.
 
 Admin Details:
 Admin Name: System Administrator
-Admin Email: {smtp_username}
 
 Your Registration OTP:
 
@@ -803,23 +786,42 @@ Regards,
 Autonomous Threat Hunting System
 """
 
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = sender_email
-    message["To"] = receiver
-    message.set_content(body)
+    payload = {
+        "sender": {
+            "name": sender_name,
+            "email": sender_email,
+        },
+        "to": [{"email": receiver}],
+        "subject": subject,
+        "textContent": body,
+    }
+
+    request = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Autonomous-Threat-Hunting-System/1.0",
+        },
+        method="POST",
+    )
 
     try:
-        with smtplib.SMTP(smtp_server, smtp_port, timeout=30) as server:
-            if use_tls:
-                server.starttls()
-            server.login(smtp_username, smtp_password)
-            server.send_message(message)
-
-        print(f"Registration OTP email successfully sent to {receiver} using Gmail SMTP.")
-        return True
+        with urllib.request.urlopen(request, timeout=20) as response:
+            response_body = response.read().decode("utf-8", errors="replace")
+            if 200 <= response.status < 300:
+                print(f"Registration OTP email accepted by Brevo for {receiver}.")
+                return True
+            print(f"Brevo OTP request failed ({response.status}): {response_body}")
+            return False
+    except urllib.error.HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")
+        print(f"Brevo OTP API rejected the email ({exc.code}): {details}")
+        return False
     except Exception as exc:
-        print(f"Registration OTP Gmail SMTP error: {type(exc).__name__}: {exc}")
+        print(f"Brevo OTP request failed: {type(exc).__name__}: {exc}")
         return False
 
 

@@ -353,9 +353,11 @@ class LiveLogMonitor:
                 return False
             self.stop_event.clear()
             self._ensure_file()
-            # Start at EOF so existing historical content is not reprocessed.
+            # Start from the beginning so existing test log entries are processed.
+            # For production monitoring, change file_position to the file size
+            # if you do not want historical log entries replayed.
             try:
-                self.file_position = os.path.getsize(self.log_file)
+                self.file_position = 0
                 self.file_inode = os.stat(self.log_file).st_ino
             except OSError:
                 self.file_position = 0
@@ -2982,6 +2984,7 @@ def threat_to_dashboard_dict(threat):
         "title": safe_text(getattr(threat, "title", None) or data.get("title") or "Threat Detected"),
         "threat_type": normalize_threat_type(getattr(threat, "threat_type", None) or data.get("threat_type") or "unknown"),
         "severity": severity,
+        "priority": severity.title(),
         "status": status,
         "confidence": normalize_percentage(getattr(threat, "confidence", None) if getattr(threat, "confidence", None) is not None else data.get("confidence", 0)),
         "source_ip": source_ip,
@@ -4445,6 +4448,7 @@ def create_app():
                                 event.id,
 
                             channel="email",
+                            status=alert_status,
 
                             # CRITICAL FIX:
                             # Only SENT is True.
@@ -4477,7 +4481,7 @@ def create_app():
                                 event.id,
 
                             channel="email",
-
+                            status="FAILED",
                             sent=False,
 
                             sent_at=None,
@@ -5750,6 +5754,57 @@ def create_app():
 
 
     # ================================================================
+    # THREAT WORKFLOW STATUS API (ADDITIVE)
+    # ================================================================
+
+    @app.route("/api/threats/<int:threat_id>/status", methods=["POST"])
+    @login_required
+    def api_update_threat_status(threat_id):
+        """Update workflow status for a threat visible to this account."""
+        payload = request.get_json(silent=True) or {}
+        new_status = safe_text(payload.get("status", "")).strip().upper()
+        allowed_statuses = {"INVESTIGATING", "ACKNOWLEDGED", "RESOLVED"}
+
+        if new_status not in allowed_statuses:
+            return jsonify({
+                "success": False,
+                "error": "INVALID_STATUS",
+                "message": "Choose Investigating, Acknowledge or Resolve.",
+            }), 400
+
+        threat = (
+            scoped_threat_query()
+            .filter(ThreatEvent.id == threat_id)
+            .first()
+        )
+        if threat is None:
+            return jsonify({
+                "success": False,
+                "error": "THREAT_NOT_FOUND",
+                "message": "Threat not found or access denied.",
+            }), 404
+
+        try:
+            threat.status = new_status
+            if hasattr(threat, "updated_at"):
+                threat.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            db.session.commit()
+            return jsonify({
+                "success": True,
+                "message": "Threat status updated successfully.",
+                "data": threat_to_dashboard_dict(threat),
+            })
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Threat status update failed for threat %s", threat_id)
+            return jsonify({
+                "success": False,
+                "error": "STATUS_UPDATE_FAILED",
+                "message": "Unable to update threat status.",
+            }), 500
+
+
+    # ================================================================
     # IP THREAT INVESTIGATION API
     # ================================================================
 
@@ -6591,8 +6646,11 @@ def create_app():
                 "message":
                     "Threat details loaded successfully.",
 
+                # Use the shared dashboard serializer so the details
+                # response also includes normalized priority, severity,
+                # workflow status, and consistent timestamp fields.
                 "data":
-                    threat.to_dict(),
+                    threat_to_dashboard_dict(threat),
             })
 
         except Exception as exc:
